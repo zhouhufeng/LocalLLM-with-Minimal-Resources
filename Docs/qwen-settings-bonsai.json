@@ -1,0 +1,32 @@
+{
+  "model": {
+    "name": "bonsai/bonsai-2.5-27b"
+  },
+  "providers": {
+    "bonsai": {
+      "type": "openai-compatible",
+      "displayName": "Bonsai 2.5 27B (local MLX)",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "apiKey": "local",
+      "firstPayloadTimeoutMs": 900000,
+      "streamIdleTimeoutMs": 600000,
+      "models": [
+        {
+          "model": "bonsai-2.5-27b",
+          "contextWindow": 65536
+        }
+      ]
+    }
+  },
+  "codeMode": {
+    "mode": "off"
+  },
+  "mcpServers": {
+    "search": {
+      "command": "/Volumes/SSD/projects/GitHub/LocalLLM-with-Minimal-Resources/.venv/bin/python",
+      "args": [
+        "/Volumes/SSD/projects/GitHub/LocalLLM-with-Minimal-Resources/Docs/search_mcp.py"
+      ]
+    }
+  }
+}

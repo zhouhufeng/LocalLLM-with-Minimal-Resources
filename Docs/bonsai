@@ -1,0 +1,169 @@
+#!/bin/zsh
+# bonsai: one command for the local Bonsai 2.5 27B model.
+#
+#   bonsai            start the server if needed, then open Qwen Code in the current folder
+#                     (first pre-reads Qwen Code's long instructions so it answers quickly)
+#   bonsai chat       start the server if needed, then open the chat page in the browser
+#   bonsai opencode   start the server if needed, then OpenCode (if installed) with Docs/opencode.json
+#   bonsai start      start the server in the background, ready for Qwen Code / plain `qwen`
+#   bonsai stop       stop the server
+#   bonsai restart    stop, then start
+#   bonsai status     is it running? memory use?
+#   bonsai log        follow the server log (Ctrl-C to quit)
+#
+# Anything after `bonsai` that isn't a subcommand is passed to Qwen Code,
+# e.g.  bonsai -p "explain this repo"
+#
+# Set BONSAI_THINKING=1 before `bonsai start` to turn thinking on by default.
+
+set -uo pipefail
+
+# Resolve the real location of this script (it may be called through a symlink).
+SELF="${0:A}"
+DOCS="${SELF:h}"
+ROOT="${DOCS:h}"
+URL="http://127.0.0.1:8080/v1"
+LOG="$ROOT/Data/server.log"
+PIDFILE="$ROOT/Data/server.pid"
+
+is_up() { curl -s -m 2 "$URL/models" >/dev/null 2>&1; }
+
+server_pid() {
+  pgrep -f "bin/python.*serve_bonsai.py" | head -1
+}
+
+check_ssd() {
+  if [[ ! -f "$ROOT/Data/bonsai-25-mlx/model.safetensors" ]]; then
+    echo "Model not found at $ROOT/Data/bonsai-25-mlx. Is the SSD plugged in?" >&2
+    exit 1
+  fi
+}
+
+FRESH=0
+
+start_server() {
+  if is_up; then
+    echo "Bonsai server is already running."
+    return 0
+  fi
+  if [[ -n "$(server_pid)" ]]; then
+    echo "Bonsai server is still loading..."
+  else
+    check_ssd
+    local think=false sampling=()
+    if [[ "${BONSAI_THINKING:-0}" == "1" ]]; then
+      think=true; sampling=(--temp 1.0 --top-p 0.95)
+    fi
+    echo "Starting Bonsai server (log: $LOG)"
+    cd "$ROOT"
+    nohup "$ROOT/.venv/bin/python" "$DOCS/serve_bonsai.py" \
+      --chat-template-args "{\"enable_thinking\": $think}" "${sampling[@]}" >"$LOG" 2>&1 &
+    echo $! >"$PIDFILE"
+    disown
+  fi
+
+  echo -n "Loading model (up to ~3 min from the USB SSD) "
+  local t=0
+  until is_up; do
+    if [[ -z "$(server_pid)" ]]; then
+      echo
+      echo "The server stopped while loading. Last log lines:" >&2
+      tail -5 "$LOG" >&2
+      exit 1
+    fi
+    sleep 2
+    t=$((t + 2))
+    (( t % 10 == 0 )) && echo -n "."
+  done
+  echo " ready (${t}s)."
+  FRESH=1
+}
+
+# Ask the server to pre-read the saved agent prompt (Qwen Code's ~17k-token instructions) in
+# the background. The chat doesn't need it, so `bonsai chat` skips this.
+warmup_state() {
+  curl -s -m 5 -X "${1:-GET}" "${URL%/v1}/bonsai/warmup" |
+    python3 -c 'import sys,json;print(json.load(sys.stdin)["state"])' 2>/dev/null
+}
+start_warmup() { warmup_state POST >/dev/null; }
+
+# Wait until that warm-up is done.
+wait_warmup() {
+  local state t=0
+  state=$(warmup_state POST)
+  case "$state" in
+    none)
+      echo "Note: the very first Qwen Code request ever takes ~5 min (it reads Qwen Code's"
+      echo "17k-token instructions). The server saves them and pre-reads them at every later start."
+      ;;
+    running)
+      echo -n "Pre-reading Qwen Code's instructions (~5 min after a server start, once) "
+      while [[ "$state" == "running" ]]; do
+        sleep 5; t=$((t + 5)); (( t % 20 == 0 )) && echo -n "."
+        state=$(warmup_state)
+      done
+      echo " done."
+      ;;
+  esac
+}
+
+stop_server() {
+  local pid
+  pid="$(server_pid)"
+  if [[ -z "$pid" ]]; then
+    echo "Bonsai server is not running."
+    return 0
+  fi
+  kill "$pid"
+  while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
+  rm -f "$PIDFILE"
+  echo "Bonsai server stopped."
+}
+
+case "${1:-}" in
+  start)
+    start_server && start_warmup
+    ;;
+  stop)
+    stop_server
+    ;;
+  restart)
+    stop_server
+    start_server && start_warmup
+    ;;
+  status)
+    if is_up; then
+      pid="$(server_pid)"
+      mem="$(footprint -p "$pid" 2>/dev/null | awk '/phys_footprint:/{print $2, $3}')"
+      echo "Bonsai server: running (pid $pid, memory ${mem:-?}) at $URL"
+    elif [[ -n "$(server_pid)" ]]; then
+      echo "Bonsai server: loading..."
+    else
+      echo "Bonsai server: stopped"
+    fi
+    ;;
+  log)
+    tail -f "$LOG"
+    ;;
+  chat)
+    start_server && open "http://127.0.0.1:8080/"
+    ;;
+  opencode)
+    if ! command -v opencode >/dev/null 2>&1; then
+      echo "OpenCode is not installed. Install it (see Docs/README.md), then run: bonsai opencode" >&2
+      exit 1
+    fi
+    shift
+    start_server || exit 1
+    wait_warmup
+    OPENCODE_CONFIG="$DOCS/opencode.json" exec opencode "$@"
+    ;;
+  -h|--help|help)
+    sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    start_server || exit 1
+    wait_warmup
+    exec qwen "$@"
+    ;;
+esac

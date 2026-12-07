@@ -1,0 +1,12 @@
+# Python environments
+.venv/
+.bootstrap/
+__pycache__/
+
+# Model weights (re-download with the command in Docs/README.md)
+Data/
+
+.DS_Store
+
+# Qwen Code project-local settings (machine-specific permissions)
+.qwen/settings.local.json
