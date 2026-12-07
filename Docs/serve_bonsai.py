@@ -332,6 +332,16 @@ class _CancellableQueue(server.Queue):
         return super().put(item, *args, **kwargs)
 
 
+def _quiet_handle_error(self, request, client_address):
+    """A client that disconnects mid-reply is normal (page reload, Ctrl-C in Qwen Code);
+    don't print a traceback for it."""
+    import sys as _sys
+    if isinstance(_sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+        return
+    _default_handle_error(self, request, client_address)
+
+
+_default_handle_error = server.ThreadingHTTPServer.handle_error
 _api_post = server.APIHandler.do_POST
 
 
@@ -365,6 +375,7 @@ def main():
     server.APIHandler.generate_response = generate_response_with_reasoning_content
     server.APIHandler.handle_chat_completions = handle_chat_with_capture
     server.Queue = _CancellableQueue
+    server.ThreadingHTTPServer.handle_error = _quiet_handle_error
     argv = sys.argv[1:]
     defaults = {
         "--model": str(PACK),

@@ -4,7 +4,7 @@ Runs [prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit](https://huggingface.co/prism-ml/
 ([release post](https://prismml.com/news/bonsai-2-5-27b)) fully offline. The model is served
 as an OpenAI-compatible API, so any OpenAI-compatible client can use it. Two are set up here:
 
-- **Qwen Code** (coding agent in the terminal): `bonsai` or plain `qwen`, with free web search
+- **Qwen Code** (coding agent in the terminal): `bonsai` or plain `qwen` (web search set up, see below)
 - **OpenCode** (optional, not installed yet): `bonsai opencode`, config ready in `Docs/opencode.json`
 - **Llama Chat** (llama.cpp's web chat, in the browser): http://127.0.0.1:8080, with free web search
 
@@ -141,14 +141,19 @@ Everything is in `~/.qwen/settings.json` (a copy of the relevant parts:
 - `providers.bonsai` + `model.name: "bonsai/bonsai-2.5-27b"`: Bonsai is the default model, with
   long timeouts (the first request can take minutes) and `contextWindow: 65536` (see Performance).
 - `mcpServers.search`: the web search. Check it with `qwen mcp list` (should say Connected).
-- `codeMode.mode: "off"`: Qwen Code 1.0's CodeMode hides MCP tools behind a scripting tool
-  (the model must write a script that discovers and calls them). That is too much for a 2-bit
-  model at 10 tok/s, so search was never really available. With CodeMode off, `web_search` and
-  `web_fetch` are offered directly, like the built-in tools.
+- `codeMode.mode: "off"`, `mcp.lazyLoad: false` and `toolOverrides` with `alwaysLoad: true`
+  for both search tools: Qwen Code 1.0 hides MCP tools from the model by default, behind
+  CodeMode scripts or three helper tools (`mcp_list` / `mcp_get` / `mcp_call`). These settings
+  ask it to offer `web_search` / `web_fetch` directly, which is much easier for a 2-bit model.
 
-Using search in Qwen Code: just ask ("search the web for the latest mlx-lm release"). The first
-time, Qwen Code asks permission for `mcp__search__web_search`; allow it (always). Qwen Code also
-has its own `WebFetch` tool for reading a given URL. To switch models inside Qwen Code: `/model`.
+**Status of search in Qwen Code: set up but not yet confirmed working.** The search server
+connects (`qwen mcp list` shows Connected, and it answers in 0.15 s). In one-shot tests
+(`qwen -p`), however, Qwen Code still offered the tools only through `mcp_list` / `mcp_call`
+(CodeMode is gone). It is not yet clear whether the model then finds and uses search that way,
+or whether interactive sessions offer the tools directly. If Qwen Code doesn't search, ask it
+explicitly ("use the search MCP server's web_search tool to look up ..."), or use Llama Chat,
+where search is confirmed. The first time, Qwen Code asks permission for the search tool; allow
+it. Qwen Code's own `WebFetch` tool can read a URL you give it. To switch models: `/model`.
 
 ### OpenCode (not installed yet)
 

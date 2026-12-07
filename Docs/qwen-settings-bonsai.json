@@ -26,7 +26,18 @@
       "command": "/Volumes/SSD/projects/GitHub/LocalLLM-with-Minimal-Resources/.venv/bin/python",
       "args": [
         "/Volumes/SSD/projects/GitHub/LocalLLM-with-Minimal-Resources/Docs/search_mcp.py"
-      ]
+      ],
+      "toolOverrides": {
+        "web_search": {
+          "alwaysLoad": true
+        },
+        "web_fetch": {
+          "alwaysLoad": true
+        }
+      }
     }
+  },
+  "mcp": {
+    "lazyLoad": false
   }
 }
