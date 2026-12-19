@@ -1,0 +1,21 @@
+{
+  "model": {
+    "name": "qwen4/qwen4-35b-a3b"
+  },
+  "providers": {
+    "qwen4": {
+      "type": "openai-compatible",
+      "displayName": "Qwen4 35B-A3B GSQ-RCO Q3_K (local llama.cpp)",
+      "baseUrl": "http://127.0.0.1:8081/v1",
+      "apiKey": "local",
+      "firstPayloadTimeoutMs": 900000,
+      "streamIdleTimeoutMs": 600000,
+      "models": [
+        {
+          "model": "qwen4-35b-a3b",
+          "contextWindow": 65536
+        }
+      ]
+    }
+  }
+}

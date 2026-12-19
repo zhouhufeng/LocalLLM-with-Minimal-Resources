@@ -1,0 +1,155 @@
+#!/bin/zsh
+# qwen4: one command for the local Qwen4-35B-A3B (GSQ-RCO Q3_K GGUF) model on llama.cpp.
+#
+#   qwen4            start the server if needed, then open Qwen Code in the current folder
+#   qwen4 chat       start the server if needed, then open Llama Chat in the browser
+#   qwen4 start      start the server in the background (API: http://127.0.0.1:8081/v1)
+#   qwen4 stop       stop the server
+#   qwen4 restart    stop, then start
+#   qwen4 status     is it running? memory use?
+#   qwen4 log        follow the server log (Ctrl-C to quit)
+#
+# Anything after `qwen4` that isn't a subcommand is passed to Qwen Code,
+# e.g.  qwen4 -p "explain this repo"
+#
+# Settings (environment variables, read by `qwen4 start`):
+#   QWEN4_EFFORT=xhigh|high|low|off   server default reasoning effort (default: xhigh, as the model card)
+#   QWEN4_CTX=65536                   context size in tokens
+#   QWEN4_MTP=1                       speculative decoding with the built-in MTP draft layer
+#   QWEN4_VISION=1                    load the vision projector (images in chat), if downloaded
+
+set -uo pipefail
+
+SELF="${0:A}"
+DOCS="${SELF:h}"
+ROOT="${DOCS:h}"
+PORT=8081
+URL="http://127.0.0.1:$PORT/v1"
+LOG="$ROOT/Data/qwen4-server.log"
+PIDFILE="$ROOT/Data/qwen4-server.pid"
+
+LLAMA_SERVER="$HOME/.local/opt/llama.cpp/current/llama-server"
+MODEL="$ROOT/Data/qwen4-35b-a3b-gsq-rco/Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf"
+# The 41 GB n-gram table is read from disk row by row for every token, so it lives on the
+# internal disk (the external SSD reads at ~40 MB/s). It is the model's second GGUF file.
+TABLE="$HOME/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/ngram/Qwen4-35B-A3B-ngram-BF16.gguf"
+MMPROJ="$HOME/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/mmproj-Qwen4-35B-A3B-BF16.gguf"
+
+is_up() { curl -s -m 2 "http://127.0.0.1:$PORT/health" | grep -q '"ok"'; }
+
+server_pid() { pgrep -f "llama-server.*--port $PORT" | head -1; }
+
+check_files() {
+  local missing=0
+  [[ -x "$LLAMA_SERVER" ]] || { echo "llama-server not found at $LLAMA_SERVER (see Docs/README.md)" >&2; missing=1; }
+  [[ -f "$MODEL" ]] || { echo "Model not found at $MODEL. Is the SSD plugged in?" >&2; missing=1; }
+  [[ -f "$TABLE" ]] || { echo "n-gram table not found at $TABLE" >&2; missing=1; }
+  (( missing )) && exit 1
+}
+
+check_memory() {
+  # Bonsai (9-13 GB) and Qwen4 (~17 GB) together don't fit in 32 GB: macOS would swap.
+  if pgrep -f "bin/python.*serve_bonsai.py" >/dev/null; then
+    echo "The Bonsai server is running and uses 9-13 GB of memory." >&2
+    echo "Stop it first (bonsai stop), then run this again." >&2
+    exit 1
+  fi
+}
+
+start_server() {
+  if is_up; then
+    echo "Qwen4 server is already running."
+    return 0
+  fi
+  if [[ -n "$(server_pid)" ]]; then
+    echo "Qwen4 server is still loading..."
+  else
+    check_files
+    check_memory
+    local args=(
+      -m "$MODEL" --ple "$TABLE"
+      -ngl 99
+      -c "${QWEN4_CTX:-65536}"
+      --reasoning-effort "${QWEN4_EFFORT:-xhigh}"
+      --host 127.0.0.1 --port "$PORT"
+      -a qwen4-35b-a3b
+      -np 1
+      --cache-ram 4096
+      --mcp-servers-config "$DOCS/qwen4-mcp.json"
+    )
+    [[ "${QWEN4_MTP:-0}" == "1" ]] && args+=(--spec-type draft-mtp --spec-draft-n-max 3)
+    [[ "${QWEN4_VISION:-0}" == "1" && -f "$MMPROJ" ]] && args+=(--mmproj "$MMPROJ")
+    echo "Starting Qwen4 server (log: $LOG)"
+    cd "$ROOT"
+    nohup "$LLAMA_SERVER" "${args[@]}" >"$LOG" 2>&1 &
+    echo $! >"$PIDFILE"
+    disown
+  fi
+
+  echo -n "Loading model (~7 min from the USB SSD, much less if the file is cached) "
+  local t=0
+  until is_up; do
+    if [[ -z "$(server_pid)" ]]; then
+      echo
+      echo "The server stopped while loading. Last log lines:" >&2
+      tail -8 "$LOG" >&2
+      exit 1
+    fi
+    sleep 2
+    t=$((t + 2))
+    (( t % 10 == 0 )) && echo -n "."
+  done
+  echo " ready (${t}s)."
+}
+
+stop_server() {
+  local pid
+  pid="$(server_pid)"
+  if [[ -z "$pid" ]]; then
+    echo "Qwen4 server is not running."
+    return 0
+  fi
+  kill "$pid"
+  while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
+  rm -f "$PIDFILE"
+  echo "Qwen4 server stopped."
+}
+
+case "${1:-}" in
+  start)
+    start_server
+    ;;
+  stop)
+    stop_server
+    ;;
+  restart)
+    stop_server
+    start_server
+    ;;
+  status)
+    if is_up; then
+      pid="$(server_pid)"
+      mem="$(footprint -p "$pid" 2>/dev/null | awk '/phys_footprint:/{print $2, $3}')"
+      echo "Qwen4 server: running (pid $pid, memory ${mem:-?}) at $URL"
+    elif [[ -n "$(server_pid)" ]]; then
+      echo "Qwen4 server: loading..."
+    else
+      echo "Qwen4 server: stopped"
+    fi
+    ;;
+  log)
+    tail -f "$LOG"
+    ;;
+  chat)
+    start_server && open "http://127.0.0.1:$PORT/"
+    ;;
+  -h|--help|help)
+    sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    start_server || exit 1
+    # The qwen4 provider is defined in ~/.qwen/settings.json (copy: Docs/qwen-settings-qwen4.json);
+    # `qwen --settings FILE` does not add providers, so it must live there.
+    exec qwen -m qwen4/qwen4-35b-a3b "$@"
+    ;;
+esac

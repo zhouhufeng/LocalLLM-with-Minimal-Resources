@@ -50,6 +50,11 @@ start_server() {
     echo "Bonsai server is still loading..."
   else
     check_ssd
+    if pgrep -f "llama-server.*--port 8081" >/dev/null; then
+      echo "The Qwen4 server is running and uses ~17 GB of memory." >&2
+      echo "Stop it first (qwen4 stop), then run this again." >&2
+      exit 1
+    fi
     local think=false sampling=()
     if [[ "${BONSAI_THINKING:-0}" == "1" ]]; then
       think=true; sampling=(--temp 1.0 --top-p 0.95)
