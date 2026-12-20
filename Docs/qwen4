@@ -13,9 +13,12 @@
 # e.g.  qwen4 -p "explain this repo"
 #
 # Settings (environment variables, read by `qwen4 start`):
-#   QWEN4_EFFORT=xhigh|high|low|off   server default reasoning effort (default: xhigh, as the model card)
-#   QWEN4_CTX=65536                   context size in tokens
-#   QWEN4_MTP=1                       speculative decoding with the built-in MTP draft layer
+#   QWEN4_EFFORT=low|high|xhigh|off   server default reasoning effort (default: low; the model card
+#                                     benchmarks at xhigh, but that thinks for minutes per agent step)
+#   QWEN4_CTX=98304                   context size in tokens (Qwen Code is set to use 65536 of it,
+#                                     so its conversations never overflow the server)
+#   QWEN4_MTP=0                       turn off speculative decoding with the built-in MTP draft
+#                                     layer (on by default: ~1.5x faster writing on the M1 Pro)
 #   QWEN4_VISION=1                    load the vision projector (images in chat), if downloaded
 
 set -uo pipefail
@@ -29,11 +32,14 @@ LOG="$ROOT/Data/qwen4-server.log"
 PIDFILE="$ROOT/Data/qwen4-server.pid"
 
 LLAMA_SERVER="$HOME/.local/opt/llama.cpp/current/llama-server"
-MODEL="$ROOT/Data/qwen4-35b-a3b-gsq-rco/Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf"
-# The 41 GB n-gram table is read from disk row by row for every token, so it lives on the
-# internal disk (the external SSD reads at ~40 MB/s). It is the model's second GGUF file.
-TABLE="$HOME/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/ngram/Qwen4-35B-A3B-ngram-BF16.gguf"
-MMPROJ="$HOME/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF/mmproj-Qwen4-35B-A3B-BF16.gguf"
+# Both files live on the internal disk: the external USB SSD reads at ~40 MB/s, which made
+# startup take 14 min, and macOS re-reads model pages from the file after other apps pushed
+# them out of memory (3-6 min stalls). The 41 GB n-gram table, the model's second GGUF file,
+# is read from disk row by row for every token.
+MODELS="$HOME/Models/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+MODEL="$MODELS/Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf"
+TABLE="$MODELS/ngram/Qwen4-35B-A3B-ngram-BF16.gguf"
+MMPROJ="$MODELS/mmproj-Qwen4-35B-A3B-BF16.gguf"
 
 is_up() { curl -s -m 2 "http://127.0.0.1:$PORT/health" | grep -q '"ok"'; }
 
@@ -42,7 +48,7 @@ server_pid() { pgrep -f "llama-server.*--port $PORT" | head -1; }
 check_files() {
   local missing=0
   [[ -x "$LLAMA_SERVER" ]] || { echo "llama-server not found at $LLAMA_SERVER (see Docs/README.md)" >&2; missing=1; }
-  [[ -f "$MODEL" ]] || { echo "Model not found at $MODEL. Is the SSD plugged in?" >&2; missing=1; }
+  [[ -f "$MODEL" ]] || { echo "Model not found at $MODEL" >&2; missing=1; }
   [[ -f "$TABLE" ]] || { echo "n-gram table not found at $TABLE" >&2; missing=1; }
   (( missing )) && exit 1
 }
@@ -69,15 +75,15 @@ start_server() {
     local args=(
       -m "$MODEL" --ple "$TABLE"
       -ngl 99
-      -c "${QWEN4_CTX:-65536}"
-      --reasoning-effort "${QWEN4_EFFORT:-xhigh}"
+      -c "${QWEN4_CTX:-98304}"
+      --reasoning-effort "${QWEN4_EFFORT:-low}"
       --host 127.0.0.1 --port "$PORT"
       -a qwen4-35b-a3b
       -np 1
       --cache-ram 4096
       --mcp-servers-config "$DOCS/qwen4-mcp.json"
     )
-    [[ "${QWEN4_MTP:-0}" == "1" ]] && args+=(--spec-type draft-mtp --spec-draft-n-max 3)
+    [[ "${QWEN4_MTP:-1}" == "1" ]] && args+=(--spec-type draft-mtp --spec-draft-n-max 3)
     [[ "${QWEN4_VISION:-0}" == "1" && -f "$MMPROJ" ]] && args+=(--mmproj "$MMPROJ")
     echo "Starting Qwen4 server (log: $LOG)"
     cd "$ROOT"
@@ -86,7 +92,7 @@ start_server() {
     disown
   fi
 
-  echo -n "Loading model (~7 min from the USB SSD, much less if the file is cached) "
+  echo -n "Loading model "
   local t=0
   until is_up; do
     if [[ -z "$(server_pid)" ]]; then
